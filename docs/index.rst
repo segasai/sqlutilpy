@@ -110,6 +110,11 @@ faster for heavy queries::
 
     x, = sqlutilpy.get('select sum(flux) from hugetable', batched=False)
 
+The default used by ``get()`` and ``local_join()`` when ``batched`` is not
+given can be changed for the whole session::
+
+    sqlutilpy.sqlutil.config.batched = False
+
 SQLite and DuckDB
 -----------------
 

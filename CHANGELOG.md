@@ -1,5 +1,9 @@
 Changelog
 
+# Unreleased
+* local_join() accepts the batched option of get(). With batched=False the result is fetched with a client-side cursor, which lets PostgreSQL use parallel query plans (the uploaded temporary table itself is still scanned only by the leader process)
+* The default of the batched option of get() and local_join() can now be changed for the whole session with sqlutilpy.sqlutil.config.batched (True by default, so nothing changes unless you set it). The batched argument now defaults to None, meaning the value of config.batched
+
 # 0.30.0
 * All the options of get(), execute(), upload(), local_join(), getConnection() and getCursor() are now keyword-only and listed in the same order in every function (db, driver, user, password, host, port, conn, preamb, timeout, then the function specific options). Only the query/parameters and the table name/arrays/column names can be given positionally. This stops the argument order changes between releases (e.g. the port argument added in 0.28.0 before conn in execute() and upload()) from silently shifting positional arguments
 * get() and getCursor() accept again the notNamed option removed in 0.27.0, as a deprecated alias of batched=not notNamed / named=not notNamed. It emits a DeprecationWarning and will be removed in a future release

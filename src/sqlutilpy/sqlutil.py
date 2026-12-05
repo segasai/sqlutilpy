@@ -26,7 +26,18 @@ STRLEN_DEFAULT = 20
 
 
 class config:
+    """
+    Module-wide settings. Change them as attributes of this class,
+    e.g. sqlutilpy.sqlutil.config.batched = False
+
+    arraysize : int
+        The number of rows fetched per batch from a server-side cursor
+    batched : bool
+        The default of the batched option of get() and local_join(),
+        used when it is not given (or given as None) in the call
+    """
     arraysize = 100000
+    batched = True
 
 
 class SqlUtilException(Exception):
@@ -477,7 +488,7 @@ def get(query,
         preamb=None,
         timeout=None,
         strLength=STRLEN_DEFAULT,
-        batched=True,
+        batched=None,
         asDict=False,
         intNullVal=-9999,
         strNullVal='None',
@@ -521,9 +532,10 @@ def get(query,
         If longer strings are encountered the width is extended to
         accommodate them. With SQLite and DuckDB the width is always
         inferred from the data
-    batched : bool, optional
-        PostgreSQL only. With the default of True the results are
-        retrieved through a server-side (named) cursor in batches of
+    batched : bool or None, optional
+        PostgreSQL only. None (the default) means the value of
+        config.batched, which is True unless you change it. With True
+        the results are retrieved through a server-side (named) cursor in batches of
         config.arraysize rows and converted to numpy on the fly, so the
         memory use is about the size of the final arrays. With False a
         client-side cursor is used and the whole result is fetched at
@@ -583,6 +595,8 @@ def get(query,
             DeprecationWarning,
             stacklevel=2)
         batched = not notNamed
+    if batched is None:
+        batched = config.batched
     driver = __check_driver(driver)
     connSupplied = (conn is not None)
     if not connSupplied:
@@ -1113,6 +1127,7 @@ def local_join(query,
                preamb=None,
                timeout=None,
                strLength=STRLEN_DEFAULT,
+               batched=None,
                asDict=False,
                intNullVal=-9999,
                strNullVal='None'):
@@ -1155,6 +1170,13 @@ def local_join(query,
         Unused for PostgreSQL
     strLength : integer, optional
         The minimum width allocated for string columns (see get())
+    batched : bool or None, optional
+        None (the default) means the value of config.batched, which is
+        True unless you change it. With True the result is fetched through
+        a server-side cursor in batches. With False the whole result is fetched at once,
+        which uses more memory but allows PostgreSQL to use parallel query
+        plans (see get()). Note that the temporary table holding your data
+        can only be scanned by the leader process, not by parallel workers
     asDict : bool, optional
         If True, return an ordered dictionary keyed by column name instead
         of a tuple of arrays
@@ -1207,6 +1229,7 @@ def local_join(query,
                   conn=conn,
                   preamb=preamb,
                   strLength=strLength,
+                  batched=batched,
                   asDict=asDict,
                   intNullVal=intNullVal,
                   strNullVal=strNullVal)

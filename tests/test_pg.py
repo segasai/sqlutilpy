@@ -150,7 +150,8 @@ def test_nocommit(setup, batched):
     sqlutil.execute('drop table sqlutil_test1;', conn=conn)
 
 
-def test_local_join(setup):
+@pytest.mark.parametrize("batched", [True, False])
+def test_local_join(setup, batched):
     kw, conn = setup
     N = 1000
     rands = np.random.uniform(size=N)
@@ -158,6 +159,7 @@ def test_local_join(setup):
         '''
     select xf from sqlutil_test as s,  mytab as m
     where s.sicol = m.id''', 'mytab', [np.arange(N), rands], ['id', 'xf'],
+        batched=batched,
         **kw)
     assert (len(R) == 2)
 
@@ -747,3 +749,28 @@ def test_notNamed_deprecated(setup):
     assert isinstance(cur, psycopg.ServerCursor)
     cur.close()
     conn.rollback()
+
+
+def test_config_batched(setup):
+    # EXPLAIN is rejected by the server-side cursor of the batched mode,
+    # so it shows which mode get() and local_join() used
+    kw, conn = setup
+    from sqlutilpy import sqlutil as sqlutil_mod
+    old_batched = sqlutil_mod.config.batched
+    try:
+        sqlutil_mod.config.batched = False
+        plan, = sqlutil.get('explain select 1', **kw)
+        assert len(plan) > 0
+        plan, = sqlutil.local_join('explain select * from mytab', 'mytab',
+                                   [np.arange(10)], ['id'], **kw)
+        assert len(plan) > 0
+        # an explicit argument overrides config.batched
+        with pytest.raises(Exception):
+            sqlutil.get('explain select 1', batched=True, **kw)
+        sqlutil_mod.config.batched = True
+        with pytest.raises(Exception):
+            sqlutil.get('explain select 1', **kw)
+        plan, = sqlutil.get('explain select 1', batched=False, **kw)
+        assert len(plan) > 0
+    finally:
+        sqlutil_mod.config.batched = old_batched
