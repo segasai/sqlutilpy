@@ -774,3 +774,40 @@ def test_config_batched(setup):
         assert len(plan) > 0
     finally:
         sqlutil_mod.config.batched = old_batched
+
+
+def test_config_binary(setup):
+    # the text and binary result formats must give the same arrays
+    kw, conn = setup
+    from sqlutilpy import sqlutil as sqlutil_mod
+    query = """select true::bool, 'a'::"char", 'nm'::name, 1::int8, 2::int2,
+    3::int4, 1.5::float4, 2.5::float8, 1.25::numeric,
+    '2020-01-01 10:00:00'::timestamp, '2020-01-01'::date, 'txt'::text,
+    'ab'::char(4), 'vc'::varchar, null::int4, null::text, null::float8,
+    array[1,2]::int4[]
+    union all
+    select false, 'b', 'xx', 4, 5, 6, 7.5, 8.5, 9.25,
+    '2021-01-01 10:00:00', '2021-01-01', 'a longer string than strLength',
+    'cd', 'vc2', 7, 'notnull', 3., array[3]::int4[]"""
+    old_binary = sqlutil_mod.config.binary
+    res = {}
+    try:
+        for binary in (False, True):
+            sqlutil_mod.config.binary = binary
+            for batched in (True, False):
+                res[binary, batched] = sqlutil.get(query,
+                                                   batched=batched,
+                                                   **kw)
+    finally:
+        sqlutil_mod.config.binary = old_binary
+    ref = res[False, True]
+    for cur in res.values():
+        assert len(cur) == len(ref)
+        for a, b in zip(ref, cur):
+            assert a.dtype == b.dtype
+            if a.dtype.kind == 'f':
+                assert np.array_equal(a, b, equal_nan=True)
+            elif a.dtype.kind == 'O':
+                assert [list(_) for _ in a] == [list(_) for _ in b]
+            else:
+                assert np.array_equal(a, b)

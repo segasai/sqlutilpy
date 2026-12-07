@@ -35,9 +35,18 @@ class config:
     batched : bool
         The default of the batched option of get() and local_join(),
         used when it is not given (or given as None) in the call
+    binary : bool
+        If True (default), the PostgreSQL cursors returned by getCursor()
+        (and therefore used by get(), execute() and local_join()) request
+        the results in the binary format rather than as text, which is
+        faster to produce on the server and to parse on the client.
+        Set it to False if you use getCursor() directly to fetch types
+        that have no binary output function on the server or no binary
+        loader in psycopg (these then fail or come back as bytes)
     """
     arraysize = 100000
     batched = True
+    binary = True
 
 
 class SqlUtilException(Exception):
@@ -151,7 +160,8 @@ def getCursor(conn, *, driver=None, preamb=None, named=True, notNamed=None):
         (named) cursor is returned, so that the results can be fetched in
         batches; this is what get(batched=True) uses. If False a
         client-side cursor is returned, as for get(batched=False).
-        Ignored for the other drivers
+        Ignored for the other drivers. With PostgreSQL the results are
+        requested in the binary format if config.binary is True (default)
     notNamed : bool, optional
         Deprecated spelling from before 0.27: notNamed=True is the same as
         named=False. It will be removed in a future release
@@ -169,7 +179,7 @@ def getCursor(conn, *, driver=None, preamb=None, named=True, notNamed=None):
         named = not notNamed
     driver = __check_driver(driver)
     if driver == 'psycopg':
-        cur = conn.cursor(scrollable=False)
+        cur = conn.cursor(scrollable=False, binary=config.binary)
         if preamb is not None:
             cur.execute(preamb)
         else:
@@ -180,7 +190,8 @@ def getCursor(conn, *, driver=None, preamb=None, named=True, notNamed=None):
             return cur
         # the unique cursor name allows several batched queries
         # to run over the same connection
-        cur = conn.cursor(name='sqlutilcursor_' + uuid.uuid4().hex)
+        cur = conn.cursor(name='sqlutilcursor_' + uuid.uuid4().hex,
+                          binary=config.binary)
         cur.arraysize = config.arraysize
     elif driver == 'sqlite3':
         cur = conn.cursor()

@@ -115,6 +115,13 @@ given can be changed for the whole session::
 
     sqlutilpy.sqlutil.config.batched = False
 
+The results are requested from PostgreSQL in the binary format, which is
+cheaper to produce on the server and to parse on the client than text.
+If you use ``getCursor()`` directly to fetch unusual types that have no
+binary representation, you can switch back to text with::
+
+    sqlutilpy.sqlutil.config.binary = False
+
 SQLite and DuckDB
 -----------------
 
