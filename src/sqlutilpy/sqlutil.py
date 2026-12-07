@@ -36,13 +36,14 @@ class config:
         The default of the batched option of get() and local_join(),
         used when it is not given (or given as None) in the call
     binary : bool
-        If True (default), the PostgreSQL cursors returned by getCursor()
-        (and therefore used by get(), execute() and local_join()) request
-        the results in the binary format rather than as text, which is
+        If True (default), get() and local_join() request the PostgreSQL
+        results in the binary format rather than as text, which is
         faster to produce on the server and to parse on the client.
-        Set it to False if you use getCursor() directly to fetch types
-        that have no binary output function on the server or no binary
-        loader in psycopg (these then fail or come back as bytes)
+        This applies to the server-side cursors returned by
+        getCursor(named=True) and to the queries run by get() with
+        batched=False. The client-side cursors returned by
+        getCursor(named=False) and used by execute() and upload()
+        always use text
     """
     arraysize = 100000
     batched = True
@@ -160,8 +161,9 @@ def getCursor(conn, *, driver=None, preamb=None, named=True, notNamed=None):
         (named) cursor is returned, so that the results can be fetched in
         batches; this is what get(batched=True) uses. If False a
         client-side cursor is returned, as for get(batched=False).
-        Ignored for the other drivers. With PostgreSQL the results are
-        requested in the binary format if config.binary is True (default)
+        Ignored for the other drivers. The server-side cursor requests
+        the results in the binary format if config.binary is True
+        (default); the client-side cursor uses text
     notNamed : bool, optional
         Deprecated spelling from before 0.27: notNamed=True is the same as
         named=False. It will be removed in a future release
@@ -179,7 +181,11 @@ def getCursor(conn, *, driver=None, preamb=None, named=True, notNamed=None):
         named = not notNamed
     driver = __check_driver(driver)
     if driver == 'psycopg':
-        cur = conn.cursor(scrollable=False, binary=config.binary)
+        # the client-side cursor uses the text format, so that strings
+        # with several statements (as preamb or in execute()) work:
+        # binary results need the extended query protocol, which accepts
+        # only one statement
+        cur = conn.cursor(scrollable=False)
         if preamb is not None:
             cur.execute(preamb)
         else:
@@ -625,10 +631,16 @@ def get(query,
         # fetchall(). The cursor type is irrelevant for the other drivers
         cur = getCursor(conn, driver=driver, preamb=preamb, named=batched)
 
+        exec_kw = {}
+        if driver == 'psycopg' and not batched and config.binary:
+            # binary results on the client-side cursor (the server-side
+            # one is already binary, see getCursor()). This uses the
+            # extended query protocol, which accepts a single statement
+            exec_kw['binary'] = True
         if params is None:
-            res = cur.execute(query)
+            res = cur.execute(query, **exec_kw)
         else:
-            res = cur.execute(query, params)
+            res = cur.execute(query, params, **exec_kw)
 
         colNames = []
         if driver == 'psycopg':

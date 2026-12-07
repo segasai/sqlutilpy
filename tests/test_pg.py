@@ -811,3 +811,36 @@ def test_config_binary(setup):
                 assert [list(_) for _ in a] == [list(_) for _ in b]
             else:
                 assert np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("binary", [True, False])
+def test_multi_statement(setup, binary):
+    # strings with several statements need the simple (text) query
+    # protocol, so execute() and preamb must keep accepting them
+    # whatever config.binary is
+    kw, conn = setup
+    from sqlutilpy import sqlutil as sqlutil_mod
+    old_binary = sqlutil_mod.config.binary
+    sqlutil_mod.config.binary = binary
+    try:
+        sqlutil.execute(
+            """create temp table multi_st (a int);
+            insert into multi_st values (1), (2);""",
+            conn=conn,
+            noCommit=True)
+        for batched in (True, False):
+            # a single statement with a trailing semicolon
+            a, = sqlutil.get('select a from multi_st order by a;',
+                             batched=batched,
+                             conn=conn)
+            assert list(a) == [1, 2]
+            a, = sqlutil.get(
+                'select a from multi_st where a > %s order by a', (1, ),
+                preamb='set local work_mem to 1024; set local enable_seqscan '
+                'to on',
+                batched=batched,
+                conn=conn)
+            assert list(a) == [2]
+    finally:
+        conn.rollback()
+        sqlutil_mod.config.binary = old_binary
