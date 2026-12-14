@@ -197,7 +197,7 @@ def notest_big_interrupt():
 
 def test_batched_server_cursor(setup, monkeypatch):
     # batched=True without streaming uses a server-side cursor
-    monkeypatch.setattr(sqlutil.config, 'stream', False)
+    monkeypatch.setattr(sqlutil.sqlutil.config, 'stream', False)
     kw, conn = setup
     a, b = sqlutil.get('select x, x*2 from generate_series(1,250000) x',
                        batched=True,
@@ -763,11 +763,13 @@ def test_notNamed_deprecated(setup):
     conn.rollback()
 
 
-def test_config_batched(setup):
-    # EXPLAIN is rejected by the server-side cursor of the batched mode,
-    # so it shows which mode get() and local_join() used
+def test_config_batched(setup, monkeypatch):
+    # EXPLAIN is rejected by the server-side cursor of the batched mode
+    # (not by the streamed one, hence stream=False), so it shows which
+    # mode get() and local_join() used
     kw, conn = setup
     from sqlutilpy import sqlutil as sqlutil_mod
+    monkeypatch.setattr(sqlutil_mod.config, 'stream', False)
     old_batched = sqlutil_mod.config.batched
     try:
         sqlutil_mod.config.batched = False
