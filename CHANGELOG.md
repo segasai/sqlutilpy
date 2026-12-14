@@ -1,6 +1,7 @@
 Changelog
 
 # Unreleased
+* get() and local_join() with batched=True now stream the results in chunks (libpq chunked rows mode) rather than through a server-side cursor, if the client has libpq 17 or newer. The memory use is the same, but PostgreSQL plans the query as an ordinary one and can use parallel workers. With older libpq, or with sqlutilpy.sqlutil.config.stream = False, the server-side cursor is still used
 * local_join() accepts the batched option of get(). With batched=False the result is fetched with a client-side cursor, which lets PostgreSQL use parallel query plans (the uploaded temporary table itself is still scanned only by the leader process)
 * The default of the batched option of get() and local_join() can now be changed for the whole session with sqlutilpy.sqlutil.config.batched (True by default, so nothing changes unless you set it). The batched argument now defaults to None, meaning the value of config.batched
 * get() and local_join() now request the PostgreSQL results in the binary format rather than as text, which is faster on both the server and the client. This is controlled by sqlutilpy.sqlutil.config.binary (True by default). It applies to the server-side cursors (batched=True) and to the queries of get(batched=False). execute(), upload(), preamb and getCursor(named=False) keep using text, so strings with several statements still work there. The values returned by get() are unchanged, except for float4[] array columns, whose elements are now the exact float32 values (e.g. 1.100000023841858 instead of 1.1)

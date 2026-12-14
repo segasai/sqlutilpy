@@ -195,6 +195,18 @@ def notest_big_interrupt():
     assert ((t2 - t1) < 5)  # check interrupting work
 
 
+def test_batched_server_cursor(setup, monkeypatch):
+    # batched=True without streaming uses a server-side cursor
+    monkeypatch.setattr(sqlutil.config, 'stream', False)
+    kw, conn = setup
+    a, b = sqlutil.get('select x, x*2 from generate_series(1,250000) x',
+                       batched=True,
+                       **kw)
+    assert len(a) == 250000 and b[-1] == 500000
+    a, = sqlutil.get('select 1 where 2<1', batched=True, **kw)
+    assert len(a) == 0
+
+
 @pytest.mark.parametrize("batched", [True, False])
 def test_NoResults(setup, batched):
     kw, conn = setup

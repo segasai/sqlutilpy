@@ -8,6 +8,7 @@ import psycopg
 import collections
 import warnings
 import uuid
+import itertools
 import concurrent.futures
 
 try:
@@ -44,10 +45,16 @@ class config:
         batched=False. The client-side cursors returned by
         getCursor(named=False) and used by execute() and upload()
         always use text
+    stream : bool
+        If True (default), get() and local_join() with batched=True
+        stream the results (psycopg's Cursor.stream(), which psycopg
+        documents as experimental) when libpq>=17 is available. Set it
+        to False to go back to the server-side cursor
     """
     arraysize = 100000
     batched = True
     binary = True
+    stream = True
 
 
 class SqlUtilException(Exception):
@@ -552,15 +559,16 @@ def get(query,
     batched : bool or None, optional
         PostgreSQL only. None (the default) means the value of
         config.batched, which is True unless you change it. With True
-        the results are retrieved through a server-side (named) cursor in batches of
-        config.arraysize rows and converted to numpy on the fly, so the
-        memory use is about the size of the final arrays. With False a
-        client-side cursor is used and the whole result is fetched at
-        once, which needs about twice the memory, but lets PostgreSQL use
-        parallel query plans, which can be several times faster for heavy
-        queries. The server-side cursor only accepts SELECT, VALUES,
-        TABLE and WITH statements, so statements such EXPLAIN, SHOW
-        must be run with batched=False
+        the results are retrieved in batches of config.arraysize rows
+        and converted to numpy on the fly, so the memory use is about
+        the size of the final arrays. With libpq 17 or newer on the
+        client the batches are streamed, so PostgreSQL can use parallel
+        query plans. With older libpq a server-side (named) cursor is
+        used, which prevents parallel plans and only accepts SELECT,
+        VALUES, TABLE and WITH statements (run EXPLAIN, SHOW etc. with
+        batched=False). With False a client-side cursor is used and the
+        whole result is fetched at once, which needs about twice the
+        memory and also allows parallel plans
     asDict : bool, optional
         If True, return an ordered dictionary keyed by column name instead
         of a tuple of arrays. Repeated column names get a numeric suffix
@@ -624,20 +632,38 @@ def get(query,
                              host=host,
                              port=port,
                              timeout=timeout)
+    stream = None
     try:
-        # batched=True means a server-side (named) PostgreSQL cursor,
-        # read with fetchmany() in chunks of config.arraysize rows;
+        # batched=True reads the rows in chunks of config.arraysize;
         # batched=False means a client-side cursor read with one
-        # fetchall(). The cursor type is irrelevant for the other drivers
-        cur = getCursor(conn, driver=driver, preamb=preamb, named=batched)
+        # fetchall(). The cursor type is irrelevant for the other drivers.
+        # With libpq>=17 the chunks are streamed (libpq chunked rows
+        # mode), so the query is planned as an ordinary one and can use
+        # parallel workers; otherwise a server-side (named) cursor is used
+        streamed = (driver == 'psycopg' and batched and config.stream
+                    and hasattr(psycopg, 'capabilities')
+                    and psycopg.capabilities.has_stream_chunked())
+        cur = getCursor(conn,
+                        driver=driver,
+                        preamb=preamb,
+                        named=batched and not streamed)
 
+        fetchmany = cur.fetchmany
         exec_kw = {}
         if driver == 'psycopg' and not batched and config.binary:
             # binary results on the client-side cursor (the server-side
             # one is already binary, see getCursor()). This uses the
             # extended query protocol, which accepts a single statement
             exec_kw['binary'] = True
-        if params is None:
+        if streamed:
+            stream = cur.stream(query,
+                                params,
+                                binary=config.binary,
+                                size=config.arraysize)
+
+            def fetchmany(n):
+                return list(itertools.islice(stream, n))
+        elif params is None:
             res = cur.execute(query, **exec_kw)
         else:
             res = cur.execute(query, params, **exec_kw)
@@ -646,7 +672,12 @@ def get(query,
         if driver == 'psycopg':
             # Fetch first batch to determine dtype
             if batched:
-                first_batch = cur.fetchmany(config.arraysize)
+                first_batch = fetchmany(config.arraysize)
+                if streamed and not first_batch:
+                    # psycopg keeps no column description of an empty
+                    # stream, so ask the server to describe the query,
+                    # which is still its unnamed prepared statement
+                    cur.pgresult = conn.pgconn.describe_prepared(b'')
             else:
                 first_batch = cur.fetchall()
             desc = cur.description
@@ -689,7 +720,7 @@ def get(query,
                 def batch_iter(first):
                     yield first
                     while True:
-                        batch = cur.fetchmany(config.arraysize)
+                        batch = fetchmany(config.arraysize)
                         if not batch:
                             break
                         yield batch
@@ -750,6 +781,9 @@ def get(query,
             pass
 
     except BaseException:
+        if stream is not None:
+            # cancels the query if it is still running
+            stream.close()
         failure_cleanup(conn, connSupplied)
         raise
 
