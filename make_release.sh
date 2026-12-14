@@ -12,8 +12,7 @@ if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
     echo "Tag $VERSION already exists"
     exit 1
 fi
-echo "__version__ = '$VERSION'" > src/sqlutilpy/version.py
-git commit -m "New version $VERSION" src/sqlutilpy/version.py
+# the version of the package is taken from this tag
 git tag $VERSION
 # build from a fresh clone so that only committed files end up in the package
 TMPDIR=$(mktemp -d)

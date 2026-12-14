@@ -24,6 +24,11 @@ Connections
 
 .. autofunction:: getCursor
 
+Configuration
+-------------
+
+.. autoclass:: sqlutilpy.sqlutil.config
+
 Exceptions
 ----------
 

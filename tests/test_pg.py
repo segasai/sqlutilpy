@@ -157,11 +157,50 @@ def test_local_join(setup, batched):
     rands = np.random.uniform(size=N)
     R, = sqlutil.local_join(
         '''
-    select xf from sqlutil_test as s,  mytab as m
-    where s.sicol = m.id''', 'mytab', [np.arange(N), rands], ['id', 'xf'],
+    select xf from sqlutil_test as s,  {myTable} as m
+    where s.sicol = m.id''', [np.arange(N), rands], ['id', 'xf'],
         batched=batched,
         **kw)
     assert (len(R) == 2)
+
+
+def test_local_join_placeholder(setup):
+    kw, conn = setup
+    x = np.arange(1000)
+    R, = sqlutil.local_join('select id from {myTable} order by id', [x],
+                            names=['id'], **kw)
+    assert (R == x).all()
+    # the table name argument is deprecated, and means a temporary table
+    for a, k in [(('mytab', [x], ['id']), {}),
+                 (('mytab', [x]), dict(names=['id'])),
+                 ((), dict(tableName='mytab', arrays=[x], names=['id']))]:
+        with pytest.warns(DeprecationWarning):
+            R, = sqlutil.local_join(
+                "select id from mytab where (select relpersistence from"
+                " pg_class where oid='mytab'::regclass)='t' order by id",
+                *a, **k, **kw)
+        assert (R == x).all()
+    # the placeholder is an unlogged table, also in preamb
+    R, = sqlutil.local_join(
+        "select relpersistence::text from pg_class where oid='{myTable}'::regclass",
+        [x], ['id'],
+        preamb='create index on {myTable}(id)',
+        **kw)
+    assert R[0] == 'u'
+    # which becomes a temporary one in the autocommit mode
+    conn1 = getconn()
+    conn1.autocommit = True
+    R, = sqlutil.local_join(
+        "select relpersistence::text from pg_class where oid='{myTable}'::regclass",
+        [x], ['id'],
+        conn=conn1)
+    conn1.close()
+    assert R[0] == 't'
+    # nothing is left behind
+    n, = sqlutil.get(
+        "select count(*) from pg_class where relname ~ '^sqlutil_[0-9a-f]{32}$'",
+        **kw)
+    assert n[0] == 0
 
 
 @pytest.mark.parametrize("batched", [True, False])
@@ -775,7 +814,7 @@ def test_config_batched(setup, monkeypatch):
         sqlutil_mod.config.batched = False
         plan, = sqlutil.get('explain select 1', **kw)
         assert len(plan) > 0
-        plan, = sqlutil.local_join('explain select * from mytab', 'mytab',
+        plan, = sqlutil.local_join('explain select * from {myTable}',
                                    [np.arange(10)], ['id'], **kw)
         assert len(plan) > 0
         # an explicit argument overrides config.batched

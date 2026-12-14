@@ -31,8 +31,10 @@ class config:
     Module-wide settings. Change them as attributes of this class,
     e.g. sqlutilpy.sqlutil.config.batched = False
 
+    Attributes
+    ----------
     arraysize : int
-        The number of rows fetched per batch from a server-side cursor
+        The number of rows fetched per batch with batched=True
     batched : bool
         The default of the batched option of get() and local_join(),
         used when it is not given (or given as None) in the call
@@ -40,9 +42,8 @@ class config:
         If True (default), get() and local_join() request the PostgreSQL
         results in the binary format rather than as text, which is
         faster to produce on the server and to parse on the client.
-        This applies to the server-side cursors returned by
-        getCursor(named=True) and to the queries run by get() with
-        batched=False. The client-side cursors returned by
+        This also applies to the server-side cursors returned by
+        getCursor(named=True). The client-side cursors returned by
         getCursor(named=False) and used by execute() and upload()
         always use text
     stream : bool
@@ -166,7 +167,8 @@ def getCursor(conn, *, driver=None, preamb=None, named=True, notNamed=None):
     named : bool
         If True (the default) and the driver is 'psycopg', a server-side
         (named) cursor is returned, so that the results can be fetched in
-        batches; this is what get(batched=True) uses. If False a
+        batches; get(batched=True) uses it when it cannot stream the
+        results (libpq older than 17 or config.stream=False). If False a
         client-side cursor is returned, as for get(batched=False).
         Ignored for the other drivers. The server-side cursor requests
         the results in the binary format if config.binary is True
@@ -563,12 +565,14 @@ def get(query,
         and converted to numpy on the fly, so the memory use is about
         the size of the final arrays. With libpq 17 or newer on the
         client the batches are streamed, so PostgreSQL can use parallel
-        query plans. With older libpq a server-side (named) cursor is
-        used, which prevents parallel plans and only accepts SELECT,
-        VALUES, TABLE and WITH statements (run EXPLAIN, SHOW etc. with
-        batched=False). With False a client-side cursor is used and the
-        whole result is fetched at once, which needs about twice the
-        memory and also allows parallel plans
+        query plans. With older libpq, or with config.stream=False, a
+        server-side (named) cursor is used, which prevents parallel
+        plans and only accepts SELECT, VALUES, TABLE and WITH statements
+        (run EXPLAIN, SHOW etc. with batched=False). With False a
+        client-side cursor is used and the whole result is fetched at
+        once, which needs about twice the memory and also allows
+        parallel plans. With parallel plans the order of the rows is
+        not reproducible, unless the query has an ORDER BY
     asDict : bool, optional
         If True, return an ordered dictionary keyed by column name instead
         of a tuple of arrays. Repeated column names get a numeric suffix
@@ -890,7 +894,7 @@ def execute(query,
         conn.close()  # do not close if we were given the connection
 
 
-def __create_schema(tableName, arrays, names, temp=False):
+def __create_schema(tableName, arrays, names, temp=False, unlogged=False):
     hash = dict([(np.int32, 'integer'), (np.int64, 'bigint'),
                  (np.uint64, 'bigint'), (np.int16, 'smallint'),
                  (np.uint8, 'smallint'), (np.int8, 'smallint'),
@@ -900,7 +904,7 @@ def __create_schema(tableName, arrays, names, temp=False):
     if temp:
         temp = 'temporary'
     else:
-        temp = ''
+        temp = 'unlogged' if unlogged else ''
     outp = 'create %s table %s ' % (temp, tableName)
     outp1 = []
     for arr, name in zip(arrays, names):
@@ -1017,6 +1021,7 @@ def upload(tableName,
            timeout=None,
            noCommit=False,
            temp=False,
+           unlogged=False,
            analyze=False,
            createTable=True,
            delimiter='|'):
@@ -1065,6 +1070,8 @@ def upload(tableName,
         when the connection is closed
     temp : bool, optional
         If True, a temporary table is created
+    unlogged : bool, optional
+        If True, an unlogged table is created (ignored with temp=True)
     analyze : bool, optional
         If True, the table is analyzed after the upload
     createTable : bool, optional
@@ -1142,7 +1149,11 @@ table/pandas/dictionary or provide a separate list of arrays and their names')
     try:
         cur = getCursor(conn, driver=driver, preamb=preamb, named=False)
         if createTable:
-            query1 = __create_schema(tableName, arrays, names, temp=temp)
+            query1 = __create_schema(tableName,
+                                     arrays,
+                                     names,
+                                     temp=temp,
+                                     unlogged=unlogged)
             cur.execute(query1)
         nsplit = 100000
         N = len(arrays[0])
@@ -1170,10 +1181,10 @@ table/pandas/dictionary or provide a separate list of arrays and their names')
 
 
 def local_join(query,
-               tableName,
-               arrays,
-               names,
-               *,
+               *args,
+               tableName=None,
+               arrays=None,
+               names=None,
                db=None,
                driver="psycopg",
                user=None,
@@ -1192,20 +1203,36 @@ def local_join(query,
     Join your local data in python with the data in the database.
     PostgreSQL only.
 
-    This uploads the arrays into a temporary table and then runs the
-    query, which can refer to that table. The temporary table exists
-    only for the duration of the call.
+    It is called as local_join(query, arrays, names). This uploads the
+    arrays into a table and then runs the query, which refers to that
+    table as {myTable}. The table exists only for the duration of the
+    call.
+
+    The table is an unlogged one with a random name in your current
+    schema, which is never committed. Unlike a temporary table, it can
+    be scanned by parallel workers. A temporary table is used instead if
+    you cannot create tables in the current schema or the connection is
+    in the autocommit mode.
+
+    The rows are not returned in the order of the arrays, unless the
+    query has an ORDER BY.
+
+    The older local_join(query, tableName, arrays, names), where the
+    data is uploaded into a temporary table called tableName, is
+    deprecated.
 
     Parameters
     ----------
     query : string
-        The query to be executed; it can refer to the table tableName
-    tableName : string
-        The name of the temporary table holding your data
+        The query to be executed; it refers to the uploaded table as
+        {myTable}
     arrays : tuple
         The tuple of arrays with the data to be loaded in the DB
     names : tuple
-        The column names of the temporary table (one per array)
+        The column names of the uploaded table (one per array)
+    tableName : string, optional
+        Deprecated. The name of the temporary table holding your data,
+        which the query then refers to by that name
     db : string
         Database name
     driver : string
@@ -1222,26 +1249,25 @@ def local_join(query,
         An existing connection to the DB (see getConnection()), to avoid
         reconnecting. The connection is left open afterwards
     preamb : string, optional
-        SQL to be executed before the query
+        SQL to be executed after the upload and before the query; it
+        can also refer to {myTable}
     timeout : integer, optional
         Unused for PostgreSQL
     strLength : integer, optional
         The minimum width allocated for string columns (see get())
     batched : bool or None, optional
         None (the default) means the value of config.batched, which is
-        True unless you change it. With True the result is fetched through
-        a server-side cursor in batches. With False the whole result is fetched at once,
-        which uses more memory but allows PostgreSQL to use parallel query
-        plans (see get()). Note that the temporary table holding your data
-        can only be scanned by the leader process, not by parallel workers
+        True unless you change it. With True the result is fetched in
+        batches, with False all at once, which uses more memory
+        (see get())
     asDict : bool, optional
         If True, return an ordered dictionary keyed by column name instead
         of a tuple of arrays
-
     intNullVal : integer or None, optional
         The value that replaces nulls in integer columns (see get())
     strNullVal : string, optional
         The value that replaces nulls in string columns (see get())
+
     Returns
     -------
     ret : tuple or dictionary
@@ -1255,11 +1281,18 @@ def local_join(query,
     >>> x = np.arange(10)
     >>> y = x**.5
     >>> sqlutilpy.local_join('''
-    ... select s.* from mytable as m left join sometable as s
+    ... select s.* from {myTable} as m left join sometable as s
     ... on s.x = m.x order by m.x''',
-    ... 'mytable', (x, y), ('x', 'y'))
+    ... (x, y), ('x', 'y'))
     """
 
+    args = list(args)
+    if args and isinstance(args[0], str):
+        tableName = args.pop(0)
+    args += [_ for _ in (arrays, names) if _ is not None]
+    if len(args) != 2:
+        raise TypeError('local_join() takes the query, arrays and names')
+    arrays, names = args
     driver = __check_driver(driver)
     connSupplied = (conn is not None)
     if not connSupplied:
@@ -1270,14 +1303,39 @@ def local_join(query,
                              host=host,
                              timeout=timeout,
                              port=port)
+    placeholder = '{myTable}'
+    temp = tableName is not None
+    if temp:
+        warnings.warn(
+            'The tableName argument of local_join() is deprecated; use '
+            'local_join(query, arrays, names) and refer to the table as '
+            '%s in the query' % placeholder,
+            DeprecationWarning,
+            stacklevel=2)
     try:
+        if not temp:
+            # an uncommitted unlogged table can be scanned by parallel
+            # workers, unlike a temporary one
+            temp = conn.autocommit or not conn.execute(
+                "select has_schema_privilege(current_schema(), 'create')"
+            ).fetchone()[0]
+            tableName = 'sqlutil_' + uuid.uuid4().hex
+            query = query.replace(placeholder, tableName)
+            if preamb is not None:
+                preamb = preamb.replace(placeholder, tableName)
         upload(tableName,
                arrays,
                names,
                conn=conn,
                noCommit=True,
-               temp=True,
+               temp=temp,
+               unlogged=True,
                analyze=True)
+        if not temp:
+            # parallel_workers lifts the table size threshold of parallel
+            # scans; max_parallel_workers_per_gather still caps it
+            conn.execute('alter table %s set (parallel_workers=32)' %
+                         tableName)
     except BaseException:
         failure_cleanup(conn, connSupplied)
         raise

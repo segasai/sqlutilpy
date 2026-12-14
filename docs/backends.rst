@@ -15,8 +15,9 @@ work with it. The connection is described by ``db``, ``host``, ``port``,
 
 Query parameters use ``%s`` placeholders. Statements that do not return
 rows (``create``, ``insert`` and so on) should be run through
-:func:`sqlutilpy.execute`, since :func:`sqlutilpy.get` wraps the query in
-a server-side cursor in its default batched mode.
+:func:`sqlutilpy.execute`, which commits them. :func:`sqlutilpy.get`
+never commits, and in its default batched mode it raises an error for
+such statements.
 
 The driver name ``'psycopg2'`` is still accepted for backwards
 compatibility, with a warning, and is treated as ``'psycopg'``.

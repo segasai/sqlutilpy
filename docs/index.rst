@@ -95,20 +95,28 @@ and string arrays cannot hold nulls, these are replaced:
   columns become ``NaT``
 
 String columns are returned as fixed-width unicode arrays, wide enough
-for the longest string in the result.
+for the longest string in the result (and with PostgreSQL at least
+``strLength`` characters wide, 20 by default).
 
 Batched and non-batched mode (PostgreSQL)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-With PostgreSQL the results are by default fetched through a server-side
-cursor in batches of ``sqlutilpy.sqlutil.config.arraysize`` rows (100000)
-and converted to numpy on the fly, so that the memory use is about the
-size of the final arrays. With ``batched=False`` the whole result is
-fetched at once. This needs roughly twice the memory, but the query is
-then eligible for PostgreSQL's parallel plans and can be several times
-faster for heavy queries::
+With PostgreSQL the results are by default fetched in batches of
+``sqlutilpy.sqlutil.config.arraysize`` rows (100000) and converted to
+numpy on the fly, so that the memory use is about the size of the final
+arrays. The batches are streamed if the client has libpq 17 or newer.
+With an older libpq, or with ``sqlutilpy.sqlutil.config.stream = False``,
+a server-side cursor is used, which prevents PostgreSQL's parallel plans.
+With ``batched=False`` the whole result is fetched at once. This needs
+roughly twice the memory, but allows parallel plans with any libpq::
 
     x, = sqlutilpy.get('select sum(flux) from hugetable', batched=False)
+
+.. note::
+    As PostgreSQL can run the queries with parallel workers, the rows of
+    a query without ``order by`` can come back in a different order from
+    one call to the next. Add ``order by`` if you rely on the order, e.g.
+    if you expect the results of two queries to be row-aligned.
 
 The default used by ``get()`` and ``local_join()`` when ``batched`` is not
 given can be changed for the whole session::
@@ -182,13 +190,18 @@ and want all the rows of ``somebigtable`` with ``id`` equal to one of
     myid = np.arange(10)
     y = np.random.uniform(size=10)
     R = sqlutilpy.local_join(
-        '''select * from mytmptable as m, somebigtable as s
+        '''select * from {myTable} as m, somebigtable as s
            where s.id = m.myid order by m.myid''',
-        'mytmptable', (myid, y), ('myid', 'ycol'))
+        (myid, y), ('myid', 'ycol'))
 
-It executes the query as if your arrays were in ``mytmptable``. Behind
-the scenes the data is uploaded into a temporary table, which only exists
-for the duration of the call.
+It executes the query as if your arrays were in a table, which the query
+refers to as ``{myTable}``.
+Behind the scenes the data is uploaded into an uncommitted unlogged
+table (a temporary one if you cannot create tables in the current schema
+or the connection is in the autocommit mode), which
+only exists for the duration of the call. The rows are not returned in
+the order of your arrays, unless the query has an ``order by``. The older
+``local_join(query, tableName, arrays, names)`` is deprecated.
 
 Keeping the connection open
 ---------------------------

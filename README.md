@@ -84,12 +84,12 @@ you could upload the arrays in the DB and run a query, but `local_join` function
 myid = np.arange(10)
 y = np.random.uniform(size=10)
 
-R=sqlutilpy.local_join('''select * from mytmptable as m, 
+R=sqlutilpy.local_join('''select * from {myTable} as m, 
            somebigtable as s where s.id=m.myid order by m.myid''',                                              
-           'mytmptable',(myid, y),('myid','ycol'))
+           (myid, y),('myid','ycol'))
 ```
 
-It executes a query as if your arrays were in `mytmptable`. What happens behind the scenes
+It executes a query as if your arrays were in a table, which the query refers to as `{myTable}`. What happens behind the scenes
 is that it uploads the data to the database and runs a query against it.
 
 ## Keeping the connection open. 
